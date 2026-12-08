@@ -9,7 +9,7 @@ Per-PR attribution and contributor credits are published automatically on the co
 - Brazilian Portuguese text normalization for numbers, common currencies, times, and units (#392, #598)
 - `PREWARM_VOICES`: a JSON list of voices synthesized at startup, so the first request for each voice skips the cold voice load
 - `MAX_CONCURRENT_SYNTHESIS` and `SYNTHESIS_QUEUE_TIMEOUT_S`: cap synthesis requests in flight on every path; excess requests wait in arrival order before the response starts, HTTP endpoints then 503 and websocket contexts get an error frame, so a flood fails fast instead of queueing forever
-- `USE_FP16`: CUDA/ROCm, run generation under float16 autocast. ~1.2x synthesis throughput on a CMP 90HX with unchanged transcription WER; off by default
+- `USE_FP16`: CUDA/ROCm, run generation under float16 autocast; off by default
 
 ### Changed
 - Logs default to `INFO` instead of `DEBUG`, for both the app and uvicorn. Set `API_LOG_LEVEL=DEBUG` for the old per-chunk detail

@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     device_type: str | None = (
         None  # Will be auto-detected if None, can be "cuda", "mps", or "cpu"
     )
-    use_fp16: bool = False  # CUDA/ROCm: run generation under float16 autocast; ~1.2x on CMP 90HX, WER unchanged
+    use_fp16: bool = False  # CUDA/ROCm: run generation under float16 autocast
     enable_miopen: bool = False  # ROCm only: MIOpen compiles a kernel per unseen tensor shape, which negatively impacts performance as Kokoro hits it every request
     allow_local_voice_saving: bool = (
         False  # Whether to allow saving combined voices locally
