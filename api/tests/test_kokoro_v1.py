@@ -536,3 +536,32 @@ def test_next_locked_stays_fp32_without_fp16(monkeypatch, kokoro_backend):
             done = object()
             results = iter(["chunk", done])
             assert kokoro_backend._next_locked(results, done) == "chunk"
+
+
+async def test_model_steps_share_one_thread(kokoro_backend):
+    """Every pipeline step runs on the same thread, even with the default pool busy."""
+    import asyncio
+    import threading
+    import time
+
+    seen = set()
+
+    def results():
+        for i in range(12):
+            seen.add(threading.get_ident())
+            time.sleep(0.002)
+            yield i
+
+    async def steps():
+        return [r async for r in kokoro_backend._iterate_off_loop(results())]
+
+    async def busy_pool():
+        for _ in range(12):
+            await asyncio.gather(
+                *(asyncio.to_thread(time.sleep, 0.002) for _ in range(4))
+            )
+
+    got, *_ = await asyncio.gather(steps(), busy_pool(), busy_pool())
+
+    assert got == list(range(12))
+    assert len(seen) == 1

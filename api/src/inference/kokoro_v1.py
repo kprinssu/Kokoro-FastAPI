@@ -4,6 +4,7 @@ import asyncio
 import os
 import threading
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from typing import AsyncGenerator, Dict, Optional, Tuple, Union
 
 import aiofiles.os
@@ -124,6 +125,11 @@ class KokoroV1(BaseModelBackend):
             OrderedDict()
         )  # LRU of voice tensors by path
         self._inference_lock = threading.Lock()  # one model call at a time
+        # cuDNN keeps per-thread state, so model steps spread across the shared
+        # pool rebuild conv plans on each thread (~15ms per chunk on a CMP 90HX)
+        self._model_thread = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="kokoro-model"
+        )
 
     def _next_locked(self, results, done):
         with self._inference_lock:
@@ -135,8 +141,11 @@ class KokoroV1(BaseModelBackend):
     async def _iterate_off_loop(self, results):
         """Step a pipeline generator in a worker thread so the event loop keeps serving."""
         done = object()
+        loop = asyncio.get_running_loop()
         while (
-            result := await asyncio.to_thread(self._next_locked, results, done)
+            result := await loop.run_in_executor(
+                self._model_thread, self._next_locked, results, done
+            )
         ) is not done:
             yield result
 
