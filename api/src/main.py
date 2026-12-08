@@ -31,9 +31,9 @@ from .routers.web_player import router as web_router
 def setup_logger():
     """Configure loguru logger with custom formatting"""
     valid_levels = ["TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"]
-    level = os.getenv("API_LOG_LEVEL", "DEBUG").upper()
+    level = os.getenv("API_LOG_LEVEL", "INFO").upper()
     if level not in valid_levels:
-        level = "DEBUG"
+        level = "INFO"
     print(f"Global API loguru logger level: {level}")
     config = {
         "handlers": [

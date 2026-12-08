@@ -86,8 +86,10 @@ Names are the field names from `api/src/core/config.py`, uppercased. Unrecognize
 | `API_TITLE` | `Kokoro TTS API` | OpenAPI title |
 | `API_DESCRIPTION` | `API for text-to-speech generation using Kokoro` | OpenAPI description |
 | `API_VERSION` | from `VERSION` | OpenAPI version string |
-| `API_LOG_LEVEL` | `DEBUG` | loguru level, see Logging below (process-only) |
+| `API_LOG_LEVEL` | `INFO` | loguru and uvicorn level, see Logging below (process-only) |
 | `WEB_CONCURRENCY` | `1` | uvicorn worker processes. Inference is synchronous, so one process serves requests one at a time; each extra worker loads its own model copy (process-only) |
+| `MAX_CONCURRENT_SYNTHESIS` | `0` | Synthesis requests in flight at once, `0` unlimited. Excess waits in arrival order, then 503s |
+| `SYNTHESIS_QUEUE_TIMEOUT_S` | `60.0` | Seconds a saturated request waits for a synthesis slot, `0` waits forever |
 
 **Model & device**
 
@@ -95,6 +97,7 @@ Names are the field names from `api/src/core/config.py`, uppercased. Unrecognize
 |---|---|---|
 | `USE_GPU` | `true` | Use GPU if one is available |
 | `DEVICE_TYPE` | auto | Force `cuda`, `mps`, or `cpu` |
+| `USE_FP16` | `false` | CUDA/ROCm only: run generation under float16 autocast. ~1.2x synthesis on a CMP 90HX with unchanged transcription WER. Startup warmup absorbs the one-time kernel compile |
 | `MODEL_DIR` | `/app/api/src/models` | Where model weights live, container path |
 | `VOICES_DIR` | `/app/api/src/voices/v1_0` | Where voice packs live, container path |
 | `MODEL_REPO_ID` | `hexgrad/Kokoro-82M` | Repo passed to Kokoro, picks the G2P version. Weights only load from `MODEL_DIR` |
@@ -106,6 +109,7 @@ Names are the field names from `api/src/core/config.py`, uppercased. Unrecognize
 | Variable | Default | |
 |---|---|---|
 | `DEFAULT_VOICE` | `af_heart` | Voice used when a request omits one, preselected in the web player, warms the model at startup |
+| `PREWARM_VOICES` | `[]` | JSON list of voices synthesized at startup, so the first request per voice skips the cold voice load |
 | `DEFAULT_VOICE_CODE` | unset | Override the language code normally taken from the voice name's first letter. Applies to every speaker, so a `[voice:]` dialogue mixing languages is forced onto this one |
 | `VOICE_WEIGHT_NORMALIZATION` | `true` | Rescale combined voice weights to sum to 1 |
 | `ALLOW_LOCAL_VOICE_SAVING` | `false` | Let combined voices be downloaded (`/v1/audio/voices/combine`) and tuned voices be saved into `VOICES_DIR` (`/dev/tune` `save_voice`) |

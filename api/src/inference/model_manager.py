@@ -92,6 +92,19 @@ class ModelManager:
             except Exception as e:
                 raise RuntimeError(f"Failed to get default voice: {e}")
 
+            # Absorb cold-voice latency for a known voice set
+            for voice_name in settings.prewarm_voices:
+                if voice_name == settings.default_voice:
+                    continue
+                try:
+                    prewarm_path = await paths.get_voice_path(voice_name)
+                except FileNotFoundError:
+                    logger.warning(f"Prewarm voice '{voice_name}' not found, skipping")
+                    continue
+                logger.info(f"Prewarming voice '{voice_name}'")
+                async for _ in self.generate(warmup_text, (voice_name, prewarm_path)):
+                    pass
+
             ms = int((time.perf_counter() - start) * 1000)
             logger.info(f"Warmup completed in {ms}ms")
 

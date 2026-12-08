@@ -31,10 +31,14 @@ class Settings(BaseSettings):
     default_voice_code: str | None = (
         None  # If set, overrides the first letter of voice name, though api call param still takes precedence
     )
+    prewarm_voices: list[
+        str
+    ] = []  # Voices synthesized at startup (JSON list), absorbing cold-voice load latency
     use_gpu: bool = True  # Whether to use GPU acceleration if available
     device_type: str | None = (
         None  # Will be auto-detected if None, can be "cuda", "mps", or "cpu"
     )
+    use_fp16: bool = False  # CUDA/ROCm: run generation under float16 autocast; ~1.2x on CMP 90HX, WER unchanged
     enable_miopen: bool = False  # ROCm only: MIOpen compiles a kernel per unseen tensor shape, which negatively impacts performance as Kokoro hits it every request
     allow_local_voice_saving: bool = (
         False  # Whether to allow saving combined voices locally
@@ -45,6 +49,10 @@ class Settings(BaseSettings):
     enable_inno_tuner: bool = False  # Whether to expose POST /dev/tune
     model_auto_unload_timeout_seconds: float = (
         0.0  # Idle seconds before unloading; 0 disables auto-unload
+    )
+    max_concurrent_synthesis: int = 0  # Synthesis requests in flight at once; 0 is unlimited, excess waits then 503s
+    synthesis_queue_timeout_s: float = (
+        60.0  # Seconds a saturated request waits for a synthesis slot; 0 waits forever
     )
     enable_debug_endpoints: bool = (
         False  # Whether to expose /debug/* host and process introspection routes

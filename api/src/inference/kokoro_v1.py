@@ -115,6 +115,9 @@ class KokoroV1(BaseModelBackend):
         super().__init__()
         # Strictly respect settings.use_gpu
         self._device = settings.get_device()
+        self._fp16 = settings.use_fp16 and self._device == "cuda"
+        if self._fp16:
+            logger.info("USE_FP16: generation under float16 autocast")
         self._model: Optional[KModel] = None
         self._pipelines: Dict[str, KPipeline] = {}  # Store pipelines by lang_code
         self._voice_cache: OrderedDict[str, torch.Tensor] = (
@@ -124,6 +127,9 @@ class KokoroV1(BaseModelBackend):
 
     def _next_locked(self, results, done):
         with self._inference_lock:
+            if self._fp16:
+                with torch.autocast("cuda", dtype=torch.float16):
+                    return next(results, done)
             return next(results, done)
 
     async def _iterate_off_loop(self, results):

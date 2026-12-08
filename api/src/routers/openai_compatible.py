@@ -20,7 +20,7 @@ from ..services.text_processing.text_processor import (
     check_pause_budget,
     check_speakable,
 )
-from ..services.tts_service import TTSService
+from ..services.tts_service import SynthesisSaturatedError, TTSService
 from ..structures import OpenAISpeechRequest
 from ..structures.schemas import (
     AliasMap,
@@ -356,6 +356,9 @@ async def create_speech(
 
         writer = StreamingAudioWriter(request.response_format, sample_rate=24000)
 
+        # a full gate answers 503 here, before any stream headers go out
+        tts_service.check_synth_capacity()
+
         # Check if streaming is requested (default for OpenAI client)
         if request.stream:
             timings = (
@@ -519,6 +522,23 @@ async def create_speech(
                 "error": "validation_error",
                 "message": str(e),
                 "type": "invalid_request_error",
+            },
+        )
+    except SynthesisSaturatedError as e:
+        # Gate full: tell the client to back off instead of queueing behind everyone
+        logger.warning(f"Synthesis saturated: {str(e)}")
+
+        try:
+            writer.close()
+        except:
+            pass
+
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "server_busy",
+                "message": str(e),
+                "type": "server_error",
             },
         )
     except RuntimeError as e:

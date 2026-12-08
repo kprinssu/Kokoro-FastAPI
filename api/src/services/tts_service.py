@@ -6,6 +6,7 @@ import os
 import re
 import tempfile
 import time
+from collections import deque
 from contextlib import suppress
 from typing import AsyncGenerator, Dict, List, Optional, Tuple
 
@@ -40,6 +41,79 @@ def _prune_oldest(directory: str, keep: int) -> None:
             pass
 
 
+class SynthesisSaturatedError(RuntimeError):
+    """The synthesis concurrency cap is full and the queue wait timed out."""
+
+
+class _SynthGate:
+    """Admission control for in-flight synthesis requests.
+
+    Caps how many requests synthesize at once; the rest wait in arrival
+    order and SynthesisSaturatedError is raised once the timeout expires.
+    A cap of 0 or less disables the gate.
+    """
+
+    def __init__(self, cap: int, timeout_s: float):
+        self._cap = cap
+        self._timeout_s = timeout_s
+        self._active = 0
+        self._waiters: deque = deque()
+
+    @property
+    def enabled(self) -> bool:
+        return self._cap > 0
+
+    def check_capacity(self) -> None:
+        """Raise when the gate is full, so routers can answer 503 before stream headers go out."""
+        if self.enabled and self._active >= self._cap:
+            raise SynthesisSaturatedError(
+                f"Synthesis queue full: {self._cap} request(s) in flight"
+            )
+
+    async def acquire(self) -> None:
+        if not self.enabled:
+            return
+        if self._active < self._cap:
+            self._active += 1
+            return
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._waiters.append(fut)
+        try:
+            if self._timeout_s > 0:
+                await asyncio.wait_for(asyncio.shield(fut), self._timeout_s)
+            else:
+                await fut
+        except asyncio.TimeoutError:
+            self._abandon(fut)
+            raise SynthesisSaturatedError(
+                f"Synthesis queue full: {self._cap} request(s) in flight, "
+                f"waited {self._timeout_s:g}s"
+            ) from None
+        except BaseException:
+            self._abandon(fut)
+            raise
+
+    def _abandon(self, fut: asyncio.Future) -> None:
+        """Drop a queued waiter, handing the slot back if it landed first."""
+        if fut.done() and not fut.cancelled():
+            self._release()
+        else:
+            fut.cancel()
+
+    def release(self) -> None:
+        if self.enabled:
+            self._release()
+
+    def _release(self) -> None:
+        while self._waiters:
+            fut = self._waiters.popleft()
+            if fut.done():
+                continue  # waiter gave up before being woken
+            fut.set_result(True)
+            return  # slot transferred to the waiter
+        self._active -= 1
+
+
 class TTSService:
     """Text-to-speech service."""
 
@@ -50,6 +124,9 @@ class TTSService:
         """Initialize service."""
         self.model_manager: Optional[ModelManager] = None
         self._voice_manager = None
+        self.synth_gate = _SynthGate(
+            settings.max_concurrent_synthesis, settings.synthesis_queue_timeout_s
+        )
 
     @classmethod
     async def create(cls) -> "TTSService":
@@ -58,6 +135,10 @@ class TTSService:
         service.model_manager = await get_model_manager()
         service._voice_manager = await get_voice_manager()
         return service
+
+    def check_synth_capacity(self) -> None:
+        """Raise SynthesisSaturatedError when the gate is full, for pre-stream 503s."""
+        self.synth_gate.check_capacity()
 
     async def _process_chunk(
         self,
@@ -339,6 +420,7 @@ class TTSService:
         stream_normalizer = AudioNormalizer()
         chunk_index = 0
         current_offset = 0.0
+        await self.synth_gate.acquire()
         try:
             # backstop for direct callers; routers check pre-stream for a clean 400
             check_pause_budget(text)
@@ -511,6 +593,8 @@ class TTSService:
         except Exception as e:
             logger.error(f"Error in phoneme audio generation: {str(e)}")
             raise e
+        finally:
+            self.synth_gate.release()
 
     async def generate_audio(
         self,

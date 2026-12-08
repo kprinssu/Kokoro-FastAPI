@@ -475,3 +475,45 @@ def test_configure_rocm_backend_opt_out(restore_cudnn, monkeypatch):
     torch.backends.cudnn.enabled = True
     _configure_rocm_backend()
     assert torch.backends.cudnn.enabled is True
+
+
+def test_fp16_flag_requires_cuda(monkeypatch):
+    """USE_FP16 only takes effect on CUDA; MPS and CPU stay fp32."""
+    monkeypatch.setattr(settings, "use_fp16", True)
+    monkeypatch.setattr(settings, "device_type", "cuda")
+    assert KokoroV1()._fp16 is True
+    monkeypatch.setattr(settings, "device_type", "mps")
+    assert KokoroV1()._fp16 is False
+    monkeypatch.setattr(settings, "device_type", "cpu")
+    assert KokoroV1()._fp16 is False
+
+
+def test_next_locked_steps_under_autocast_when_fp16(monkeypatch, kokoro_backend):
+    """fp16 generation runs each pipeline step inside a float16 autocast context."""
+    with patch.object(kokoro_backend, "_fp16", True):
+        entered = []
+
+        class SpyAutocast:
+            def __init__(self, *args, **kwargs):
+                entered.append((args, kwargs))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with patch("torch.autocast", SpyAutocast):
+            done = object()
+            results = iter(["chunk", done])
+            assert kokoro_backend._next_locked(results, done) == "chunk"
+
+        assert entered == [(("cuda",), {"dtype": torch.float16})]
+
+
+def test_next_locked_stays_fp32_without_fp16(monkeypatch, kokoro_backend):
+    with patch.object(kokoro_backend, "_fp16", False):
+        with patch("torch.autocast", side_effect=AssertionError("autocast used")):
+            done = object()
+            results = iter(["chunk", done])
+            assert kokoro_backend._next_locked(results, done) == "chunk"
