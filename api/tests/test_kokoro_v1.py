@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, patch
 
+import numpy as np
 import pytest
 import torch
 
@@ -201,6 +202,24 @@ async def test_oom_retry_success_does_not_raise(method, kokoro_backend):
     ):
         chunks = [c async for c in getattr(kokoro_backend, method)("test", "af_voice")]
     assert len(chunks) == 1
+
+
+@pytest.mark.parametrize("method", ["generate", "generate_from_tokens"])
+async def test_audio_is_float32_before_numpy(method, kokoro_backend):
+    """Autocast can hand back fp16 audio; the numpy consumers downstream want float32."""
+    result = SimpleNamespace(
+        audio=torch.zeros(4, dtype=torch.float16), tokens=None, phonemes=None
+    )
+    mock_pipeline = _oom_backend(kokoro_backend, [[result]])
+    with (
+        patch.object(kokoro_backend, "_check_memory", return_value=False),
+        patch("api.src.core.paths.load_voice_tensor", return_value=torch.ones(1)),
+        patch("api.src.inference.kokoro_v1.KPipeline", return_value=mock_pipeline),
+    ):
+        chunks = [c async for c in getattr(kokoro_backend, method)("test", "af_voice")]
+    chunk = chunks[0]
+    audio = chunk.audio if method == "generate" else chunk
+    assert audio.dtype == np.float32
 
 
 async def test_oom_after_audio_is_not_retried(kokoro_backend):

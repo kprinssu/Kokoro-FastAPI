@@ -309,7 +309,8 @@ class KokoroV1(BaseModelBackend):
                 if result.audio is not None:
                     logger.debug(f"Got audio chunk with shape: {result.audio.shape}")
                     yielded = True
-                    yield result.audio.numpy()
+                    # autocast can hand back fp16; the audio consumers downstream want float32
+                    yield result.audio.float().numpy()
                 else:
                     logger.warning("No audio in chunk")
 
@@ -479,7 +480,7 @@ class KokoroV1(BaseModelBackend):
 
                     yielded = True
                     yield AudioChunk(
-                        result.audio.numpy(), word_timestamps=word_timestamps
+                        result.audio.float().numpy(), word_timestamps=word_timestamps
                     )
                 else:
                     logger.warning("No audio in chunk")
