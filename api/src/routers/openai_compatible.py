@@ -377,6 +377,7 @@ async def create_speech(
                 timings,
                 slot=synth_slot,
             )
+            tts_service.tie_synth_slot(generator, synth_slot)
 
             # If download link requested, wrap generator with temp file writer
             if request.return_download_link:

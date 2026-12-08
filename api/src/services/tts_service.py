@@ -6,6 +6,7 @@ import os
 import re
 import tempfile
 import time
+import weakref
 from collections import deque
 from contextlib import suppress
 from typing import AsyncGenerator, Dict, List, Optional, Tuple
@@ -158,6 +159,24 @@ class TTSService:
     def release_synth_slot(self, slot: Optional[int]) -> None:
         """Give a reserved slot back; idempotent, so handoff and cleanup can both release."""
         self.synth_gate.release(slot)
+
+    def tie_synth_slot(self, stream: object, slot: Optional[int]) -> None:
+        """Release `slot` once `stream` is garbage collected.
+
+        A response dropped before its body starts (client gone, header send
+        failed) never runs the stream, so the stream's own finally never
+        releases. Release is idempotent, so a stream that did run is unaffected.
+        """
+        if slot is None:
+            return
+        loop = asyncio.get_running_loop()
+
+        def release() -> None:
+            # GC can fire on a worker thread; the gate is loop-only state
+            with suppress(RuntimeError):  # loop closed at shutdown
+                loop.call_soon_threadsafe(self.synth_gate.release, slot)
+
+        weakref.finalize(stream, release).atexit = False
 
     async def _process_chunk(
         self,

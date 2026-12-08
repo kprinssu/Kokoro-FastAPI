@@ -1,6 +1,9 @@
 """Synthesis admission gate: serialization, timeout, slot handback, and the 503 it answers."""
 
 import asyncio
+import gc
+import json
+from contextlib import suppress
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -279,3 +282,51 @@ async def test_second_speech_request_waits_for_the_slot():
 
     assert [response.status_code for response in responses] == [200, 200]
     assert service.chunk_state["max_active"] == 1
+
+
+async def test_stream_dropped_before_body_returns_its_slot():
+    """A response that never starts its body (client gone) still frees the slot."""
+    service = await _stubbed_service(chunk_delay=0.0)
+    service.synth_gate = _SynthGate(1, 0.2)
+    service.list_voices = AsyncMock(return_value=["af_heart"])
+    body = json.dumps(
+        {
+            "model": "kokoro",
+            "input": "Hello there.",
+            "voice": "af_heart",
+            "stream": True,
+        }
+    ).encode()
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/v1/audio/speech",
+        "raw_path": b"/v1/audio/speech",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"host", b"test"), (b"content-type", b"application/json")],
+        "client": ("test", 1),
+        "server": ("test", 80),
+    }
+    messages = [{"type": "http.request", "body": body, "more_body": False}]
+
+    async def receive():
+        return messages.pop(0) if messages else {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            raise OSError("client gone")
+
+    with patch(
+        "api.src.routers.openai_compatible.get_tts_service",
+        new=AsyncMock(return_value=service),
+    ):
+        with suppress(Exception):
+            await app(scope, receive, send)
+
+    gc.collect()
+    await asyncio.sleep(0)
+    await asyncio.wait_for(service.acquire_synth_slot(), 1)

@@ -141,8 +141,10 @@ async def generate_from_phonemes(
             finally:
                 writer.close()
 
+        chunks = generate_chunks()
+        tts_service.tie_synth_slot(chunks, synth_slot)
         return StreamingResponse(
-            generate_chunks(),
+            chunks,
             media_type="audio/wav",
             headers={
                 "Content-Disposition": "attachment; filename=speech.wav",
@@ -282,6 +284,7 @@ async def create_captioned_speech(
                 voice_name,
                 slot=synth_slot,
             )
+            tts_service.tie_synth_slot(generator, synth_slot)
 
             # If download link requested, wrap generator with temp file writer
             if request.return_download_link:
