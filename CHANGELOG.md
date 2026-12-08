@@ -13,6 +13,7 @@ Per-PR attribution and contributor credits are published automatically on the co
 
 ### Changed
 - Logs default to `INFO` instead of `DEBUG`, for both the app and uvicorn. Set `API_LOG_LEVEL=DEBUG` for the old per-chunk detail. The cpu and gpu compose files still set `API_LOG_LEVEL=DEBUG`
+- MP3 and AAC responses generate up to 1.7x faster on GPU: the next chunk now synthesizes while the current one encodes, and encoding no longer stalls other requests. WAV is unchanged
 
 ### Fixed
 - A URL that starts with `HTTPS://` or `Https://` is read as "https", not "http"

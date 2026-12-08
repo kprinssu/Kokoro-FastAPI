@@ -1,5 +1,6 @@
 """Audio conversion service"""
 
+import asyncio
 import math
 
 import numpy as np
@@ -170,12 +171,16 @@ class AudioService:
                     audio_chunk, chunk_text, speed, is_last_chunk, normalizer
                 )
 
+            # Encoders release the GIL, so encoding off the loop overlaps the
+            # next chunk's synthesis; mp3/aac encode about as fast as Kokoro synthesizes
             chunk_data = b""
             if len(audio_chunk.audio) > 0:
-                chunk_data = writer.write_chunk(audio_chunk.audio)
+                chunk_data = await asyncio.to_thread(
+                    writer.write_chunk, audio_chunk.audio
+                )
 
             if is_last_chunk:
-                chunk_data += writer.write_chunk(finalize=True)
+                chunk_data += await asyncio.to_thread(writer.write_chunk, finalize=True)
 
             audio_chunk.output = chunk_data
             return audio_chunk

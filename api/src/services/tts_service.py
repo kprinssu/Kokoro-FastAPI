@@ -8,7 +8,7 @@ import tempfile
 import time
 import weakref
 from collections import deque
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from typing import AsyncGenerator, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -40,6 +40,11 @@ def _prune_oldest(directory: str, keep: int) -> None:
             os.remove(entry.path)
         except OSError:
             pass
+
+
+async def _replay(chunks: List[AudioChunk]) -> AsyncGenerator[AudioChunk, None]:
+    for chunk in chunks:
+        yield chunk
 
 
 class SynthesisSaturatedError(RuntimeError):
@@ -193,9 +198,15 @@ class TTSService:
         normalizer: Optional[AudioNormalizer] = None,
         lang_code: Optional[str] = None,
         return_timestamps: Optional[bool] = False,
+        prefetched: Optional[asyncio.Task] = None,
     ) -> AsyncGenerator[AudioChunk, None]:
-        """Process tokens into audio."""
-        async with self._chunk_semaphore:
+        """Process tokens into audio.
+
+        `prefetched` is a _synthesize task already running for this chunk.
+        """
+        # the prefetch task holds the slot; holding one here too while awaiting
+        # it would deadlock once every slot waits on its own prefetch
+        async with nullcontext() if prefetched else self._chunk_semaphore:
             # Handle stream finalization
             if is_last:
                 # Skip format conversion for raw audio mode
@@ -226,14 +237,17 @@ class TTSService:
             # Generate audio using pre-warmed model
             if isinstance(backend, KokoroV1):
                 chunk_index = 0
-                # For Kokoro V1, pass text and voice info with lang_code
-                async for chunk_data in self.model_manager.generate(
-                    chunk_text,
-                    (voice_name, voice_path),
-                    speed=speed,
-                    lang_code=lang_code,
-                    return_timestamps=return_timestamps,
-                ):
+                if prefetched is not None:
+                    source = _replay(await prefetched)
+                else:
+                    source = self.model_manager.generate(
+                        chunk_text,
+                        (voice_name, voice_path),
+                        speed=speed,
+                        lang_code=lang_code,
+                        return_timestamps=return_timestamps,
+                    )
+                async for chunk_data in source:
                     chunk_data.audio *= volume_multiplier
                     # For streaming, convert to bytes
                     if output_format:
@@ -439,6 +453,76 @@ class TTSService:
                     pause_duration_s,
                 )
 
+    async def _synthesize(
+        self,
+        chunk_text: str,
+        voice_name: str,
+        voice_path: str,
+        speed: float,
+        lang_code: Optional[str],
+        return_timestamps: bool,
+        after: Optional[asyncio.Task] = None,
+    ) -> List[AudioChunk]:
+        # Starting before the previous chunk's pipeline is exhausted would park
+        # its final next() on the inference lock behind this whole forward pass
+        if after is not None:
+            await asyncio.wait([after])
+        async with self._chunk_semaphore:
+            return [
+                chunk
+                async for chunk in self.model_manager.generate(
+                    chunk_text,
+                    (voice_name, voice_path),
+                    speed=speed,
+                    lang_code=lang_code,
+                    return_timestamps=return_timestamps,
+                )
+            ]
+
+    async def _lookahead(self, items, speed: float, return_timestamps: bool):
+        """Yield split items with their synthesis started one item early.
+
+        The model runs chunk N+1 while the caller post-processes and encodes
+        chunk N. Each item gains a trailing task, None for pauses.
+        """
+        prefetch = isinstance(self.model_manager.get_backend(), KokoroV1)
+        pending = None
+        task = None
+        previous = None
+        try:
+            async for item in items:
+                voice_name, voice_path, lang, rate, chunk_text, tokens, pause = item
+                task = None
+                if (
+                    prefetch
+                    and not (pause and pause > 0)
+                    and (tokens or chunk_text.strip())
+                ):
+                    task = asyncio.create_task(
+                        self._synthesize(
+                            chunk_text,
+                            voice_name,
+                            voice_path,
+                            clamp_rate(speed * rate),
+                            lang,
+                            return_timestamps,
+                            after=previous,
+                        )
+                    )
+                    previous = task
+                if pending is not None:
+                    yield pending
+                pending = (*item, task)
+            if pending is not None:
+                yield pending
+        finally:
+            # a closed stream leaves at most the yielded item's and the next item's
+            # tasks; gather also retrieves a failure nobody awaited
+            stale = {t for t in (pending[-1] if pending else None, task) if t}
+            for t in stale:
+                t.cancel()
+            await asyncio.gather(*stale, return_exceptions=True)
+
     async def generate_audio_stream(
         self,
         text: str,
@@ -467,11 +551,19 @@ class TTSService:
         held_slot = slot
         if held_slot is None:
             held_slot = await self.synth_gate.acquire()
+        items = None
         try:
             # backstop for direct callers; routers check pre-stream for a clean 400
             check_pause_budget(text)
             await self.model_manager.ensure_backend()
             voice_name, voice_path, pipeline_lang_code = voice, None, lang_code
+            items = self._lookahead(
+                self._split_multi_voice(
+                    text, voice, lang_code, normalization_options, allow_voice_tags
+                ),
+                speed,
+                return_timestamps,
+            )
 
             # Process text in chunks with smart splitting, handling voice and pause tags
             async for (
@@ -482,9 +574,8 @@ class TTSService:
                 chunk_text,
                 tokens,
                 pause_duration_s,
-            ) in self._split_multi_voice(
-                text, voice, lang_code, normalization_options, allow_voice_tags
-            ):
+                prefetched,
+            ) in items:
                 if pause_duration_s is not None and pause_duration_s > 0:
                     # --- Handle Pause Chunk ---
                     try:
@@ -556,6 +647,7 @@ class TTSService:
                         normalizer=stream_normalizer,
                         lang_code=pipeline_lang_code,  # Pass lang_code
                         return_timestamps=return_timestamps,
+                        prefetched=prefetched,
                     ):
                         if chunk_data.word_timestamps is not None:
                             for timestamp in chunk_data.word_timestamps:
@@ -640,6 +732,10 @@ class TTSService:
             logger.error(f"Error in phoneme audio generation: {str(e)}")
             raise e
         finally:
+            # async for leaves an abandoned generator suspended until GC, which
+            # would keep its prefetch synthesizing after the slot is released
+            if items is not None:
+                await items.aclose()
             self.synth_gate.release(held_slot)
 
     async def generate_audio(
