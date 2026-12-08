@@ -51,6 +51,10 @@ class _SynthGate:
     Caps how many requests synthesize at once; the rest wait in arrival
     order and SynthesisSaturatedError is raised once the timeout expires.
     A cap of 0 or less disables the gate.
+
+    acquire returns a slot token and release is idempotent per token, so a
+    slot a router pre-acquired for a stream and the generator holding it can
+    each release it without double counting.
     """
 
     def __init__(self, cap: int, timeout_s: float):
@@ -58,24 +62,20 @@ class _SynthGate:
         self._timeout_s = timeout_s
         self._active = 0
         self._waiters: deque = deque()
+        self._held: set = set()
+        self._next_slot = 0
 
     @property
     def enabled(self) -> bool:
         return self._cap > 0
 
-    def check_capacity(self) -> None:
-        """Raise when the gate is full, so routers can answer 503 before stream headers go out."""
-        if self.enabled and self._active >= self._cap:
-            raise SynthesisSaturatedError(
-                f"Synthesis queue full: {self._cap} request(s) in flight"
-            )
-
-    async def acquire(self) -> None:
+    async def acquire(self) -> Optional[int]:
+        """Reserve a slot, waiting in arrival order up to the timeout. Returns the slot token, None when the gate is disabled."""
         if not self.enabled:
-            return
+            return None
         if self._active < self._cap:
             self._active += 1
-            return
+            return self._claim()
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self._waiters.append(fut)
         try:
@@ -92,19 +92,29 @@ class _SynthGate:
         except BaseException:
             self._abandon(fut)
             raise
+        return self._claim()
+
+    def _claim(self) -> int:
+        slot = self._next_slot
+        self._next_slot += 1
+        self._held.add(slot)
+        return slot
 
     def _abandon(self, fut: asyncio.Future) -> None:
         """Drop a queued waiter, handing the slot back if it landed first."""
         if fut.done() and not fut.cancelled():
-            self._release()
+            self._transfer()
         else:
             fut.cancel()
 
-    def release(self) -> None:
-        if self.enabled:
-            self._release()
+    def release(self, slot: Optional[int]) -> None:
+        """Give a slot back. Releasing a token that is not held is a no-op."""
+        if slot is None or slot not in self._held:
+            return
+        self._held.discard(slot)
+        self._transfer()
 
-    def _release(self) -> None:
+    def _transfer(self) -> None:
         while self._waiters:
             fut = self._waiters.popleft()
             if fut.done():
@@ -136,9 +146,18 @@ class TTSService:
         service._voice_manager = await get_voice_manager()
         return service
 
-    def check_synth_capacity(self) -> None:
-        """Raise SynthesisSaturatedError when the gate is full, for pre-stream 503s."""
-        self.synth_gate.check_capacity()
+    async def acquire_synth_slot(self) -> Optional[int]:
+        """Reserve a synthesis slot, waiting in arrival order up to the queue timeout.
+
+        Raises SynthesisSaturatedError on timeout. Hand the token to the
+        generator that will synthesize, or release it when the request fails
+        before synthesis starts.
+        """
+        return await self.synth_gate.acquire()
+
+    def release_synth_slot(self, slot: Optional[int]) -> None:
+        """Give a reserved slot back; idempotent, so handoff and cleanup can both release."""
+        self.synth_gate.release(slot)
 
     async def _process_chunk(
         self,
@@ -415,12 +434,20 @@ class TTSService:
         allow_voice_tags: bool = False,
         timings: Optional[List[dict]] = None,
         silence_unspoken: bool = True,
+        slot: Optional[int] = None,
     ) -> AsyncGenerator[AudioChunk, None]:
-        """Generate and stream audio chunks."""
+        """Generate and stream audio chunks.
+
+        `slot` is a slot pre-acquired with acquire_synth_slot, which the
+        stream releases when it ends. Without one the stream acquires its
+        own, waiting up to the queue timeout.
+        """
         stream_normalizer = AudioNormalizer()
         chunk_index = 0
         current_offset = 0.0
-        await self.synth_gate.acquire()
+        held_slot = slot
+        if held_slot is None:
+            held_slot = await self.synth_gate.acquire()
         try:
             # backstop for direct callers; routers check pre-stream for a clean 400
             check_pause_budget(text)
@@ -594,7 +621,7 @@ class TTSService:
             logger.error(f"Error in phoneme audio generation: {str(e)}")
             raise e
         finally:
-            self.synth_gate.release()
+            self.synth_gate.release(held_slot)
 
     async def generate_audio(
         self,

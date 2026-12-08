@@ -264,6 +264,7 @@ async def stream_audio_chunks(
     writer: StreamingAudioWriter,
     voice_name: str,
     timings: Optional[list] = None,
+    slot: Optional[int] = None,
 ) -> AsyncGenerator[AudioChunk, None]:
     """Stream audio chunks as they're generated with client disconnect handling"""
     assert isinstance(voice_name, str) and voice_name, "voice_name skipped validation"
@@ -283,6 +284,7 @@ async def stream_audio_chunks(
                 return_timestamps=return_timestamps,
                 allow_voice_tags=request.allow_voice_tags,
                 timings=timings,
+                slot=slot,
             )
         ) as audio_stream:
             async for chunk_data in audio_stream:
@@ -325,6 +327,7 @@ async def create_speech(
     if request.ssml:
         await apply_ssml(request)
 
+    synth_slot: Optional[int] = None
     try:
         # model_name = get_model_name(request.model)
         tts_service = await get_tts_service()
@@ -356,17 +359,23 @@ async def create_speech(
 
         writer = StreamingAudioWriter(request.response_format, sample_rate=24000)
 
-        # a full gate answers 503 here, before any stream headers go out
-        tts_service.check_synth_capacity()
-
         # Check if streaming is requested (default for OpenAI client)
         if request.stream:
+            # wait for a slot before any stream headers go out, and hand it
+            # to the generator so the request holds the slot it waited for
+            synth_slot = await tts_service.acquire_synth_slot()
             timings = (
                 [] if request.return_timing and request.return_download_link else None
             )
             # Create generator but don't start it yet
             generator = stream_audio_chunks(
-                tts_service, request, client_request, writer, voice_name, timings
+                tts_service,
+                request,
+                client_request,
+                writer,
+                voice_name,
+                timings,
+                slot=synth_slot,
             )
 
             # If download link requested, wrap generator with temp file writer
@@ -550,6 +559,9 @@ async def create_speech(
         except:
             pass
 
+        if synth_slot is not None:
+            tts_service.release_synth_slot(synth_slot)
+
         raise HTTPException(
             status_code=500,
             detail={
@@ -566,6 +578,9 @@ async def create_speech(
             writer.close()
         except:
             pass
+
+        if synth_slot is not None:
+            tts_service.release_synth_slot(synth_slot)
 
         raise HTTPException(
             status_code=500,

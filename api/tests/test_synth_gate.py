@@ -3,6 +3,7 @@
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -21,14 +22,14 @@ async def test_gate_caps_concurrent_holders():
 
     async def worker():
         nonlocal active, max_active
-        await gate.acquire()
+        slot = await gate.acquire()
         try:
             active += 1
             max_active = max(max_active, active)
             await asyncio.sleep(0.02)
             active -= 1
         finally:
-            gate.release()
+            gate.release(slot)
 
     await asyncio.gather(*(worker() for _ in range(6)))
     assert max_active == 2
@@ -37,56 +38,59 @@ async def test_gate_caps_concurrent_holders():
 async def test_gate_waits_in_arrival_order():
     gate = _SynthGate(1, 5)
     order = []
-    await gate.acquire()
+    holder = await gate.acquire()
 
     async def worker(name):
-        await gate.acquire()
+        slot = await gate.acquire()
         order.append(name)
-        gate.release()
+        gate.release(slot)
 
     tasks = [asyncio.create_task(worker(name)) for name in ("b", "c")]
     await asyncio.sleep(0)
-    gate.release()
+    gate.release(holder)
     await asyncio.gather(*tasks)
     assert order == ["b", "c"]
 
 
 async def test_gate_timeout_raises_and_slot_stays_usable():
     gate = _SynthGate(1, 0.05)
-    await gate.acquire()
+    slot = await gate.acquire()
     with pytest.raises(SynthesisSaturatedError):
         await gate.acquire()
-    gate.release()
-    await asyncio.wait_for(gate.acquire(), 1)
-    gate.release()
+    gate.release(slot)
+    slot = await asyncio.wait_for(gate.acquire(), 1)
+    gate.release(slot)
+
+
+async def test_gate_release_is_idempotent():
+    gate = _SynthGate(1, 5)
+    slot = await gate.acquire()
+    gate.release(slot)
+    gate.release(slot)
+    assert gate._active == 0
+    slot = await asyncio.wait_for(gate.acquire(), 1)
+    gate.release(slot)
 
 
 async def test_cancelled_waiter_returns_slot():
     gate = _SynthGate(1, 5)
-    await gate.acquire()
+    slot = await gate.acquire()
     waiter = asyncio.create_task(gate.acquire())
     await asyncio.sleep(0)
     waiter.cancel()
     with pytest.raises(asyncio.CancelledError):
         await waiter
-    gate.release()
-    await asyncio.wait_for(gate.acquire(), 1)
-    gate.release()
+    gate.release(slot)
+    slot = await asyncio.wait_for(gate.acquire(), 1)
+    gate.release(slot)
 
 
 async def test_disabled_gate_admits_all():
     gate = _SynthGate(0, 0.01)
-    await gate.acquire()
+    slot = await gate.acquire()
     await gate.acquire()
     assert gate._active == 0
-    gate.check_capacity()
-
-
-def test_check_capacity_raises_when_full():
-    gate = _SynthGate(1, 5)
-    gate._active = 1
-    with pytest.raises(SynthesisSaturatedError):
-        gate.check_capacity()
+    gate.release(slot)
 
 
 async def _stubbed_service(chunk_delay: float):
@@ -164,11 +168,27 @@ async def test_service_saturated_stream_raises_saturated():
     assert service.synth_gate._active == 0
 
 
+async def test_service_handed_slot_is_not_reacquired():
+    """A stream holds the slot the router waited for instead of queueing a second one."""
+    service = await _stubbed_service(chunk_delay=0.02)
+    service.synth_gate = _SynthGate(1, 0.05)
+    slot = await service.synth_gate.acquire()
+
+    async for _ in service.generate_audio_stream(
+        "Chunk number 0 for the test.", "af_heart", MagicMock(), slot=slot
+    ):
+        pass
+
+    assert service.synth_gate._active == 0
+
+
 def test_speech_answers_503_when_gate_full():
     service = MagicMock()
     service.list_voices = AsyncMock(return_value=["af_heart"])
-    service.check_synth_capacity.side_effect = SynthesisSaturatedError(
-        "Synthesis queue full: 1 request(s) in flight"
+    service.acquire_synth_slot = AsyncMock(
+        side_effect=SynthesisSaturatedError(
+            "Synthesis queue full: 1 request(s) in flight"
+        )
     )
 
     with patch(
@@ -187,3 +207,30 @@ def test_speech_answers_503_when_gate_full():
 
     assert response.status_code == 503
     assert response.json()["detail"]["error"] == "server_busy"
+
+
+async def test_second_speech_request_waits_for_the_slot():
+    """With cap 1 a second request waits before its response starts, then succeeds."""
+    service = await _stubbed_service(chunk_delay=0.25)
+    service.synth_gate = _SynthGate(1, 5)
+    service.list_voices = AsyncMock(return_value=["af_heart"])
+
+    with patch(
+        "api.src.routers.openai_compatible.get_tts_service",
+        new=AsyncMock(return_value=service),
+    ):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            payload = {
+                "model": "kokoro",
+                "input": "Hello there.",
+                "voice": "af_heart",
+                "stream": True,
+            }
+            first = asyncio.create_task(ac.post("/v1/audio/speech", json=payload))
+            await asyncio.sleep(0.1)  # the first request holds the slot by now
+            second = asyncio.create_task(ac.post("/v1/audio/speech", json=payload))
+            responses = await asyncio.gather(first, second)
+
+    assert [response.status_code for response in responses] == [200, 200]
+    assert service.chunk_state["max_active"] == 1
