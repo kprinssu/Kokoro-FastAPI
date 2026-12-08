@@ -13,7 +13,7 @@ from ..services.text_processing.text_processor import (
     check_pause_budget,
     check_speakable,
 )
-from ..services.tts_service import TTSService
+from ..services.tts_service import SynthesisSaturatedError, TTSService
 from ..structures import (
     CaptionedSpeechRequest,
     CaptionedSpeechResponse,
@@ -93,6 +93,7 @@ async def generate_from_phonemes(
     tts_service: TTSService = Depends(get_tts_service),
 ) -> StreamingResponse:
     """Generate audio directly from phonemes using Kokoro's phoneme format"""
+    synth_slot = None
     try:
         # Basic validation
         if not isinstance(request.phonemes, str):
@@ -105,6 +106,9 @@ async def generate_from_phonemes(
         writer = StreamingAudioWriter(format="wav", sample_rate=24000, channels=1)
         normalizer = AudioNormalizer()
 
+        # wait for a slot before the stream opens, so saturation answers 503
+        synth_slot = await tts_service.acquire_synth_slot()
+
         async def generate_chunks():
             try:
                 # Generate audio from phonemes
@@ -112,6 +116,7 @@ async def generate_from_phonemes(
                     phonemes=request.phonemes,  # Pass complete phoneme string
                     voice=voice,
                     speed=1.0,
+                    slot=synth_slot,
                 )
 
                 if chunk_audio is not None:
@@ -157,8 +162,21 @@ async def generate_from_phonemes(
                 "type": "invalid_request_error",
             },
         )
+    except SynthesisSaturatedError as e:
+        logger.warning(f"Synthesis saturated: {str(e)}")
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "server_busy",
+                "message": str(e),
+                "type": "server_error",
+            },
+        )
     except Exception as e:
         logger.error(f"Error generating audio: {str(e)}")
+        if synth_slot is not None:
+            tts_service.release_synth_slot(synth_slot)
+
         raise HTTPException(
             status_code=500,
             detail={
@@ -220,6 +238,7 @@ async def create_captioned_speech(
     if request.ssml:
         await apply_ssml(request)
 
+    synth_slot = None
     try:
         # model_name = get_model_name(request.model)
         tts_service = await get_tts_service()
@@ -252,9 +271,16 @@ async def create_captioned_speech(
         writer = StreamingAudioWriter(request.response_format, sample_rate=24000)
         # Check if streaming is requested (default for OpenAI client)
         if request.stream:
+            # wait for a slot before the stream opens, so saturation answers 503
+            synth_slot = await tts_service.acquire_synth_slot()
             # Create generator but don't start it yet
             generator = stream_audio_chunks(
-                tts_service, request, client_request, writer, voice_name
+                tts_service,
+                request,
+                client_request,
+                writer,
+                voice_name,
+                slot=synth_slot,
             )
 
             # If download link requested, wrap generator with temp file writer
@@ -434,6 +460,16 @@ async def create_captioned_speech(
                 "type": "invalid_request_error",
             },
         )
+    except SynthesisSaturatedError as e:
+        logger.warning(f"Synthesis saturated: {str(e)}")
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "server_busy",
+                "message": str(e),
+                "type": "server_error",
+            },
+        )
     except RuntimeError as e:
         # Handle runtime/processing errors
         logger.error(f"Processing error: {str(e)}")
@@ -442,6 +478,9 @@ async def create_captioned_speech(
             writer.close()
         except:
             pass
+
+        if synth_slot is not None:
+            tts_service.release_synth_slot(synth_slot)
 
         raise HTTPException(
             status_code=500,
@@ -459,6 +498,9 @@ async def create_captioned_speech(
             writer.close()
         except:
             pass
+
+        if synth_slot is not None:
+            tts_service.release_synth_slot(synth_slot)
 
         raise HTTPException(
             status_code=500,

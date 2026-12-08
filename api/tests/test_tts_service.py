@@ -405,6 +405,8 @@ async def test_generate_from_phonemes_uses_default_voice_code():
         mock_get_model.return_value = model_manager
         mock_get_voice.return_value = AsyncMock()
         mock_settings.default_voice_code = "a"
+        mock_settings.max_concurrent_synthesis = 0
+        mock_settings.synthesis_queue_timeout_s = 0
 
         service = await TTSService.create()
         service.get_voices_path = AsyncMock(return_value=("ursa", "/path/to/ursa.pt"))

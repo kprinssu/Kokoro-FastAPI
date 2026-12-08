@@ -679,6 +679,7 @@ class TTSService:
         voice: str,
         speed: float = 1.0,
         lang_code: Optional[str] = None,
+        slot: Optional[int] = None,
     ) -> Tuple[np.ndarray, float]:
         """Generate audio directly from phonemes.
 
@@ -687,11 +688,15 @@ class TTSService:
             voice: Voice name
             speed: Speed multiplier
             lang_code: Optional language code override
+            slot: Pre-acquired synthesis slot; acquired here when absent
 
         Returns:
             Tuple of (audio array, processing time)
         """
         start_time = time.time()
+        held_slot = slot
+        if held_slot is None:
+            held_slot = await self.synth_gate.acquire()
         try:
             async with self.model_manager.hold():
                 await self.model_manager.ensure_backend()
@@ -737,3 +742,5 @@ class TTSService:
         except Exception as e:
             logger.error(f"Error in phoneme audio generation: {str(e)}")
             raise
+        finally:
+            self.synth_gate.release(held_slot)

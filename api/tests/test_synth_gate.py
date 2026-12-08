@@ -182,6 +182,51 @@ async def test_service_handed_slot_is_not_reacquired():
     assert service.synth_gate._active == 0
 
 
+async def test_phoneme_path_raises_when_saturated():
+    """generate_from_phonemes queues like every other synthesis path."""
+    service = await _stubbed_service(chunk_delay=0.0)
+    service.synth_gate = _SynthGate(1, 0.05)
+    slot = await service.synth_gate.acquire()
+    with pytest.raises(SynthesisSaturatedError):
+        await service.generate_from_phonemes("halˈoʊ", "af_heart")
+    service.synth_gate.release(slot)
+
+
+def test_dev_phonemes_answers_503_when_gate_full():
+    service = AsyncMock(spec=TTSService)
+    service.list_voices.return_value = ["af_heart"]
+    service.acquire_synth_slot.side_effect = SynthesisSaturatedError(
+        "Synthesis queue full: 1 request(s) in flight"
+    )
+    with patch.object(TTSService, "create", AsyncMock(return_value=service)):
+        response = client.post(
+            "/dev/generate_from_phonemes",
+            json={"phonemes": "həlˈO", "voice": "af_heart"},
+        )
+    assert response.status_code == 503
+    assert response.json()["detail"]["error"] == "server_busy"
+
+
+def test_captioned_speech_answers_503_when_gate_full():
+    service = AsyncMock(spec=TTSService)
+    service.list_voices.return_value = ["test_voice"]
+    service.acquire_synth_slot.side_effect = SynthesisSaturatedError(
+        "Synthesis queue full: 1 request(s) in flight"
+    )
+    with patch.object(TTSService, "create", AsyncMock(return_value=service)):
+        response = client.post(
+            "/dev/captioned_speech",
+            json={
+                "model": "kokoro",
+                "voice": "test_voice",
+                "input": "Hello there.",
+                "stream": True,
+            },
+        )
+    assert response.status_code == 503
+    assert response.json()["detail"]["error"] == "server_busy"
+
+
 def test_speech_answers_503_when_gate_full():
     service = MagicMock()
     service.list_voices = AsyncMock(return_value=["af_heart"])

@@ -88,7 +88,7 @@ Names are the field names from `api/src/core/config.py`, uppercased. Unrecognize
 | `API_VERSION` | from `VERSION` | OpenAPI version string |
 | `API_LOG_LEVEL` | `INFO` | loguru and uvicorn level, see Logging below (process-only) |
 | `WEB_CONCURRENCY` | `1` | uvicorn worker processes. Inference is synchronous, so one process serves requests one at a time; each extra worker loads its own model copy (process-only) |
-| `MAX_CONCURRENT_SYNTHESIS` | `0` | Synthesis requests in flight at once, `0` unlimited. Excess requests wait in arrival order before the response starts, then 503 |
+| `MAX_CONCURRENT_SYNTHESIS` | `0` | Synthesis requests in flight at once across every path, `0` unlimited. Excess requests wait in arrival order before the response starts; HTTP endpoints then 503, websocket contexts get an error frame |
 | `SYNTHESIS_QUEUE_TIMEOUT_S` | `60.0` | Seconds a saturated request waits for a synthesis slot, `0` waits forever |
 
 **Model & device**
