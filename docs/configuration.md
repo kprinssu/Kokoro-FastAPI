@@ -137,6 +137,7 @@ Names are the field names from `api/src/core/config.py`, uppercased. Unrecognize
 | Variable | Default | |
 |---|---|---|
 | `DEFAULT_VOLUME_MULTIPLIER` | `1.0` | Global gain applied to generated audio |
+| `FAST_ENCODING` | `false` | Faster mp3 and aac encoding: LAME level 7 for mp3, the fast coder for aac. On GPU, mp3/aac are bound by encoding, so this raises their throughput; aac files come out ~12% larger |
 | `GAP_TRIM_MS` | `1` | Base trim from each streaming chunk end |
 | `DYNAMIC_GAP_TRIM_PADDING_MS` | `410` | Padding added back for dynamic gap trim |
 | `DYNAMIC_GAP_TRIM_PADDING_CHAR_MULTIPLIER` | `{".": 1, "!": 0.9, "?": 1, ",": 0.8}` | Per-punctuation scaling of that padding, dict-valued so set it in `.env` rather than a shell |

@@ -10,6 +10,7 @@ Per-PR attribution and contributor credits are published automatically on the co
 - `PREWARM_VOICES`: a JSON list of voices synthesized at startup, so the first request for each voice skips the cold voice load
 - `MAX_CONCURRENT_SYNTHESIS` and `SYNTHESIS_QUEUE_TIMEOUT_S`: cap synthesis requests in flight on every path; excess requests wait in arrival order before the response starts, HTTP endpoints then 503 and websocket contexts get an error frame, so a flood fails fast instead of queueing forever
 - `USE_FP16`: CUDA/ROCm, run generation under float16 autocast; off by default
+- `FAST_ENCODING`: encode mp3 and aac with faster encoder settings, for higher mp3/aac throughput on GPU; off by default
 
 ### Changed
 - Logs default to `INFO` instead of `DEBUG`, for both the app and uvicorn. Set `API_LOG_LEVEL=DEBUG` for the old per-chunk detail. The cpu and gpu compose files still set `API_LOG_LEVEL=DEBUG`

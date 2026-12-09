@@ -254,3 +254,24 @@ def test_zero_gap_trim_keeps_audio(mock_settings, sample_audio, is_last_chunk):
     )
 
     assert len(audio_chunk.audio) == len(audio_data)
+
+
+@pytest.mark.parametrize("format", ["mp3", "aac"])
+def test_fast_encoding_changes_encoder_and_keeps_audio(format):
+    """FAST_ENCODING swaps in faster encoder settings without losing audio."""
+    t = np.arange(24000) / 24000
+    audio = (np.sin(2 * np.pi * 440 * t) * 20000).astype(np.int16)
+
+    def encode(fast):
+        with patch(
+            "api.src.services.streaming_audio_writer.settings.fast_encoding", fast
+        ):
+            writer = StreamingAudioWriter(format, sample_rate=24000)
+            blob = writer.write_chunk(audio) + writer.write_chunk(finalize=True)
+            writer.close()
+        return blob
+
+    default, fast = encode(False), encode(True)
+
+    assert fast != default
+    assert len(decode(fast, format)) >= len(audio)

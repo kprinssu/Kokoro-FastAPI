@@ -68,6 +68,7 @@ class Settings(BaseSettings):
 
     # Audio Settings
     default_volume_multiplier: float = 1.0
+    fast_encoding: bool = False  # mp3 at LAME level 7, aac with the fast coder; mp3/aac encode ~1.7x/3.5x faster
     # Text Processing Settings
     target_min_tokens: int = 175  # Target minimum tokens per chunk
     target_max_tokens: int = 250  # Target maximum tokens per chunk

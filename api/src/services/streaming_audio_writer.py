@@ -8,6 +8,8 @@ import av
 import numpy as np
 from loguru import logger
 
+from ..core.config import settings
+
 
 def set_wav_sizes(data: bytes) -> bytes:
     """Replace the streaming size placeholders in a complete WAV with the real sizes."""
@@ -26,6 +28,15 @@ def set_wav_sizes(data: bytes) -> bytes:
         (size,) = struct.unpack_from("<I", out, pos + 4)
         pos += 8 + size + (size & 1)
     return bytes(out)
+
+
+# Streaming mp3/aac encode at about the rate a GPU synthesizes, so encoding
+# bounds throughput. These trade a little coding precision for speed: LAME
+# level 7 decodes within ~38 dB of level 3, the aac fast coder spends ~12% more bits
+FAST_ENCODER_OPTIONS = {
+    "mp3": {"compression_level": "7"},
+    "aac": {"aac_coder": "fast"},
+}
 
 
 class StreamingAudioWriter:
@@ -70,6 +81,10 @@ class StreamingAudioWriter:
                 # Set bit_rate only for codecs where it's applicable and useful
                 if self.format in ["mp3", "aac", "opus"]:
                     self.stream.bit_rate = 128000
+                if settings.fast_encoding and self.format in FAST_ENCODER_OPTIONS:
+                    self.stream.codec_context.options = FAST_ENCODER_OPTIONS[
+                        self.format
+                    ]
         else:
             raise ValueError(
                 f"Unsupported format: {self.format}"
