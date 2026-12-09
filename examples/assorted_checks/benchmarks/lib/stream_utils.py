@@ -187,6 +187,7 @@ def run_benchmark(
         output_plots_dir,
         suffix,
         plot_title_suffix,
+        prefix=prefix,
     )
 
     # Print paths
