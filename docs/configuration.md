@@ -98,6 +98,7 @@ Names are the field names from `api/src/core/config.py`, uppercased. Unrecognize
 | `USE_GPU` | `true` | Use GPU if one is available |
 | `DEVICE_TYPE` | auto | Force `cuda`, `mps`, or `cpu` |
 | `USE_FP16` | `false` | CUDA/ROCm only: run generation under float16 autocast |
+| `FUSE_VOCODER_KERNELS` | `true` | CUDA only: run the vocoder's AdaIN and Snake activation as one fused kernel, compiled at startup. About 1.3x synthesis on a CMP 90HX, output matches the unfused path to fp16 rounding. Falls back to stock ops if the kernel can't compile |
 | `MODEL_DIR` | `/app/api/src/models` | Where model weights live, container path |
 | `VOICES_DIR` | `/app/api/src/voices/v1_0` | Where voice packs live, container path |
 | `MODEL_REPO_ID` | `hexgrad/Kokoro-82M` | Repo passed to Kokoro, picks the G2P version. Weights only load from `MODEL_DIR` |

@@ -39,6 +39,7 @@ class Settings(BaseSettings):
         None  # Will be auto-detected if None, can be "cuda", "mps", or "cpu"
     )
     use_fp16: bool = False  # CUDA/ROCm: run generation under float16 autocast
+    fuse_vocoder_kernels: bool = True  # CUDA: one kernel for the vocoder's AdaIN+Snake, ~1.3x synthesis on a CMP 90HX
     enable_miopen: bool = False  # ROCm only: MIOpen compiles a kernel per unseen tensor shape, which negatively impacts performance as Kokoro hits it every request
     allow_local_voice_saving: bool = (
         False  # Whether to allow saving combined voices locally

@@ -18,6 +18,7 @@ from ..core.config import settings
 from ..core.model_config import model_config
 from ..structures.schemas import WordTimestamp
 from .base import AudioChunk, BaseModelBackend
+from .fused_ops import cuda_adain_snake, fuse_resblocks
 
 # Distinct voices and mixes held in memory; each is about half a megabyte
 VOICE_CACHE_SIZE = 64
@@ -210,6 +211,9 @@ class KokoroV1(BaseModelBackend):
                 # ROCm reports device "cuda", so this is the ROCm path too.
                 _configure_rocm_backend()
                 self._model = self._model.cuda()
+                if settings.fuse_vocoder_kernels and (kernel := cuda_adain_snake()):
+                    blocks = fuse_resblocks(self._model, kernel)
+                    logger.info(f"Fused AdaIN+Snake in {blocks} vocoder blocks")
             else:
                 self._model = self._model.cpu()
 

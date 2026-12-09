@@ -13,6 +13,7 @@ Per-PR attribution and contributor credits are published automatically on the co
 
 ### Changed
 - Logs default to `INFO` instead of `DEBUG`, for both the app and uvicorn. Set `API_LOG_LEVEL=DEBUG` for the old per-chunk detail. The cpu and gpu compose files still set `API_LOG_LEVEL=DEBUG`
+- Synthesis is about 1.3x faster on NVIDIA GPUs for every format: the vocoder's normalization and Snake activation run as one fused kernel. `FUSE_VOCODER_KERNELS=false` turns it off
 - MP3 and AAC responses generate up to 1.7x faster on GPU: the next chunk now synthesizes while the current one encodes, and encoding no longer stalls other requests. WAV is unchanged
 
 ### Fixed
