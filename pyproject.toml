@@ -98,6 +98,7 @@ override-dependencies = [
 ]
 
 [tool.uv.sources]
+kokoro = { git = "https://github.com/kprinssu/kokoro.git", rev = "f4bab09b88bb3b200e2327443b2719e738dbf732" }
 torch = [
     { index = "pytorch-cpu", extra = "cpu" },
     { index = "pytorch-cu126", extra = "gpu", marker = "platform_machine == 'x86_64'" },
