@@ -25,11 +25,13 @@ def test_fused_forward_matches_stock_block():
     block = _block()
     x, s = torch.randn(1, 8, 64), torch.randn(1, 16)
     with torch.no_grad():
+        original = x.clone()
         stock = block(x, s)
         parent = torch.nn.Sequential(block)
         assert fused_ops.fuse_resblocks(parent, fused_ops.adain_snake_reference) == 1
         fused = block(x, s)
     torch.testing.assert_close(fused, stock)
+    torch.testing.assert_close(x, original)
 
 
 def test_no_kernel_without_cuda(monkeypatch):

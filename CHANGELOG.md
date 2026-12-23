@@ -12,6 +12,8 @@ Per-PR attribution and contributor credits are published automatically on the co
 - `USE_FP16`: CUDA/ROCm, run generation under float16 autocast; off by default
 
 ### Changed
+- Cached voices no longer occupy GPU memory. With `USE_FP16=true`, Kokoro-82M also uses about 110 MiB less GPU memory for convolution weights.
+- Phoneme synthesis now shares the speech inference thread and honors `USE_FP16`.
 - Logs default to `INFO` instead of `DEBUG`, for both the app and uvicorn. Set `API_LOG_LEVEL=DEBUG` for the old per-chunk detail. The cpu and gpu compose files still set `API_LOG_LEVEL=DEBUG`
 - Synthesis is about 1.3x faster on NVIDIA GPUs for every format: the vocoder's normalization and Snake activation run as one fused kernel. `FUSE_VOCODER_KERNELS=false` turns it off
 - MP3 and AAC responses generate up to 1.7x faster on GPU: the next chunk now synthesizes while the current one encodes, and encoding no longer stalls other requests. WAV is unchanged

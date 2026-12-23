@@ -49,7 +49,8 @@ def _fused_forward(self, x, s):
     ):
         xt = c1(_adain_snake(n1, x, s, a1, self._adain_snake_kernel))
         xt = c2(_adain_snake(n2, xt, s, a2, self._adain_snake_kernel))
-        x = xt + x
+        # The caller reuses x across parallel blocks. Only reuse the conv output.
+        x = xt.add_(x) if xt.dtype == x.dtype else xt + x
     return x
 
 

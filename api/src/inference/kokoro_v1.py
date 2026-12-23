@@ -12,6 +12,7 @@ import numpy as np
 import torch
 from kokoro import KModel, KPipeline
 from loguru import logger
+from torch.nn.utils.parametrize import is_parametrized, remove_parametrizations
 
 from ..core import paths
 from ..core.config import settings
@@ -109,6 +110,29 @@ def _configure_rocm_backend() -> None:
     logger.info("ROCm detected: MIOpen disabled to avoid per-shape kernel compilation")
 
 
+def _prepare_convolutions(model: torch.nn.Module, fp16: bool) -> None:
+    for layer in model.modules():
+        if not isinstance(layer, (torch.nn.Conv1d, torch.nn.ConvTranspose1d)):
+            continue
+        # The pinned fork checks _parametrizations and misses weight_norm.
+        if is_parametrized(layer, "weight"):
+            remove_parametrizations(layer, "weight", leave_parametrized=True)
+        if fp16:
+            layer.half()
+
+
+class _CPUVoiceModel:
+    """Keep KPipeline's pack on CPU. KModel moves the selected row to its device."""
+
+    device = torch.device("cpu")
+
+    def __init__(self, model: KModel):
+        self.model = model
+
+    def __call__(self, *args, **kwargs):
+        return self.model(*args, **kwargs)
+
+
 class KokoroV1(BaseModelBackend):
     """Kokoro backend with controlled resource management."""
 
@@ -151,25 +175,26 @@ class KokoroV1(BaseModelBackend):
             yield result
 
     async def _get_voice_tensor(self, voice_path: str) -> torch.Tensor:
-        """Load voice tensor with in-memory caching to avoid repeated file I/O.
-
-        Args:
-            voice_path: Path to the .pt voice file
-
-        Returns:
-            Voice tensor on the target device
-        """
-        cache_key = f"{voice_path}:{self._device}"
+        cache_key = f"{voice_path}:cpu"
         if cache_key in self._voice_cache:
             self._voice_cache.move_to_end(cache_key)
         else:
             self._voice_cache[cache_key] = await paths.load_voice_tensor(
-                voice_path, device=self._device
+                voice_path, device="cpu"
             )
             logger.debug(f"Cached voice tensor from {voice_path}")
             while len(self._voice_cache) > VOICE_CACHE_SIZE:
                 self._voice_cache.popitem(last=False)
         return self._voice_cache[cache_key]
+
+    async def _resolve_voice(self, voice):
+        if isinstance(voice, tuple):
+            name, data = voice
+            if isinstance(data, torch.Tensor):
+                return name, data.detach().cpu().float()
+        else:
+            name, data = os.path.splitext(os.path.basename(voice))[0], voice
+        return name, await self._get_voice_tensor(data)
 
     def forget_voice(self, voice_path: str) -> None:
         """Drop a pack's cached tensor."""
@@ -201,6 +226,7 @@ class KokoroV1(BaseModelBackend):
             self._model = KModel(
                 repo_id=settings.model_repo_id, config=config_path, model=model_path
             ).eval()
+            _prepare_convolutions(self._model, self._fp16)
             # For MPS, manually move ISTFT layers to CPU while keeping rest on MPS
             if self._device == "mps":
                 logger.info(
@@ -276,30 +302,7 @@ class KokoroV1(BaseModelBackend):
                 if self._check_memory():
                     self._clear_memory()
 
-            # Handle voice input
-            voice_path: str
-            voice_name: str
-            if isinstance(voice, tuple):
-                voice_name, voice_data = voice
-                if isinstance(voice_data, str):
-                    voice_path = voice_data
-                else:
-                    # Save tensor to temporary file
-                    import tempfile
-
-                    temp_dir = tempfile.gettempdir()
-                    voice_path = os.path.join(temp_dir, f"{voice_name}.pt")
-                    # Save tensor with CPU mapping for portability
-                    torch.save(voice_data.cpu(), voice_path)
-            else:
-                voice_path = voice
-                voice_name = os.path.splitext(os.path.basename(voice_path))[0]
-
-            # Load voice tensor with caching to avoid repeated file I/O
-            voice_tensor = await self._get_voice_tensor(voice_path)
-            # KPipeline uses a tensor as-is only when it is a CPU FloatTensor; a path
-            # would be cached in pipeline.voices for the life of the process
-            voice_pack = voice_tensor.cpu()
+            voice_name, voice_pack = await self._resolve_voice(voice)
 
             # Use provided lang_code, settings voice code override, or first letter of voice name
             if lang_code:  # api is given priority
@@ -316,7 +319,10 @@ class KokoroV1(BaseModelBackend):
             )
             async for result in self._iterate_off_loop(
                 pipeline.generate_from_tokens(
-                    tokens=tokens, voice=voice_pack, speed=speed, model=self._model
+                    tokens=tokens,
+                    voice=voice_pack,
+                    speed=speed,
+                    model=_CPUVoiceModel(self._model),
                 )
             ):
                 if result.audio is not None:
@@ -377,30 +383,7 @@ class KokoroV1(BaseModelBackend):
                 if self._check_memory():
                     self._clear_memory()
 
-            # Handle voice input
-            voice_path: str
-            voice_name: str
-            if isinstance(voice, tuple):
-                voice_name, voice_data = voice
-                if isinstance(voice_data, str):
-                    voice_path = voice_data
-                else:
-                    # Save tensor to temporary file
-                    import tempfile
-
-                    temp_dir = tempfile.gettempdir()
-                    voice_path = os.path.join(temp_dir, f"{voice_name}.pt")
-                    # Save tensor with CPU mapping for portability
-                    torch.save(voice_data.cpu(), voice_path)
-            else:
-                voice_path = voice
-                voice_name = os.path.splitext(os.path.basename(voice_path))[0]
-
-            # Load voice tensor with caching to avoid repeated file I/O
-            voice_tensor = await self._get_voice_tensor(voice_path)
-            # KPipeline uses a tensor as-is only when it is a CPU FloatTensor; a path
-            # would be cached in pipeline.voices for the life of the process
-            voice_pack = voice_tensor.cpu()
+            voice_name, voice_pack = await self._resolve_voice(voice)
 
             # Use provided lang_code, settings voice code override, or first letter of voice name
             pipeline_lang_code = (
@@ -418,7 +401,12 @@ class KokoroV1(BaseModelBackend):
                 f"Generating audio for text with lang_code '{pipeline_lang_code}': '{text[:100]}{'...' if len(text) > 100 else ''}'"
             )
             async for result in self._iterate_off_loop(
-                pipeline(text, voice=voice_pack, speed=speed, model=self._model)
+                pipeline(
+                    text,
+                    voice=voice_pack,
+                    speed=speed,
+                    model=_CPUVoiceModel(self._model),
+                )
             ):
                 if result.audio is not None:
                     logger.debug(f"Got audio chunk with shape: {result.audio.shape}")

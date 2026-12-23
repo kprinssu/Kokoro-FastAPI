@@ -361,7 +361,10 @@ async def test_generate_uses_correct_pipeline(kokoro_backend):
                 "test",
                 voice=ANY,
                 speed=1.0,
-                model=kokoro_backend._model,
+                model=ANY,
+            )
+            assert (
+                mock_pipeline.call_args.kwargs["model"].model is kokoro_backend._model
             )
             # The cached tensor goes to the pipeline directly, so nothing is
             # staged in the temp dir or kept in pipeline.voices
@@ -565,3 +568,60 @@ async def test_model_steps_share_one_thread(kokoro_backend):
 
     assert got == list(range(12))
     assert len(seen) == 1
+
+
+@pytest.mark.parametrize("fp16", [False, True])
+def test_prepare_convolutions(fp16):
+    from torch.nn.utils.parametrizations import weight_norm
+    from torch.nn.utils.parametrize import is_parametrized
+
+    from api.src.inference.kokoro_v1 import _prepare_convolutions
+
+    model = torch.nn.Sequential(
+        weight_norm(torch.nn.Conv1d(2, 4, 3)),
+        weight_norm(torch.nn.ConvTranspose1d(4, 2, 3)),
+        torch.nn.LayerNorm(8),
+    ).eval()
+    weights = [layer.weight.detach().clone() for layer in model[:2]]
+    _prepare_convolutions(model, fp16)
+    dtype = torch.float16 if fp16 else torch.float32
+    for layer, weight in zip(model[:2], weights):
+        assert not is_parametrized(layer, "weight")
+        assert layer.bias.dtype == dtype
+        torch.testing.assert_close(layer.weight, weight.to(dtype))
+    assert model[2].weight.dtype == torch.float32
+
+
+async def test_pipeline_selects_voice_row_before_device_transfer(kokoro_backend):
+    from kokoro import KPipeline
+
+    kokoro_backend._device = "cuda"
+    kokoro_backend._model = MagicMock(device=torch.device("meta"))
+    kokoro_backend._model.return_value.audio = torch.ones(8)
+    kokoro_backend._pipelines["a"] = KPipeline.__new__(KPipeline)
+    pack = torch.randn(510, 1, 256)
+    with patch("api.src.core.paths.load_voice_tensor", return_value=pack) as load:
+        for tokens in ("abc", "abcd"):
+            chunks = [
+                c async for c in kokoro_backend.generate_from_tokens(tokens, "af.pt")
+            ]
+            assert len(chunks) == 1
+            row = kokoro_backend._model.call_args.args[1]
+            assert row.data_ptr() == pack[len(tokens) - 1].data_ptr()
+            assert row.shape == (1, 256)
+        load.assert_awaited_once_with("af.pt", device="cpu")
+
+
+@pytest.mark.parametrize("method", ["generate", "generate_from_tokens"])
+async def test_tensor_voice_skips_disk_and_cache(kokoro_backend, method):
+    kokoro_backend._model = MagicMock()
+    pipeline = MagicMock()
+    kokoro_backend._pipelines["a"] = pipeline
+    call = pipeline if method == "generate" else pipeline.generate_from_tokens
+    call.return_value = iter([])
+    with patch("torch.save", side_effect=AssertionError("unexpected disk write")):
+        for pack in (torch.ones(1), torch.zeros(1)):
+            async for _ in getattr(kokoro_backend, method)("abc", ("af", pack)):
+                pass
+            torch.testing.assert_close(call.call_args.kwargs["voice"], pack)
+    assert not kokoro_backend._voice_cache
